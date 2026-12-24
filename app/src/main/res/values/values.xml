@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OnTime</string>
+    <color name="window">#F4F2EC</color>
+    <color name="icon_bg">#14161C</color>
+    <style name="Theme.OnTime" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+</resources>

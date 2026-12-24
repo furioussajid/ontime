@@ -1,0 +1,53 @@
+package com.ontime.battery.core
+
+import kotlin.math.abs
+
+object Estimates {
+    private const val HOUR = 3_600_000.0
+
+    /** Percent per hour, or null until there is enough data to mean anything. */
+    fun rate(ms: Long, drop: Double, minMs: Long = 10 * 60_000, minDrop: Double = 1.5): Double? =
+        if (ms >= minMs && drop >= minDrop) drop / (ms / HOUR) else null
+
+    fun onRate(s: EngineState): Double? =
+        blend(s.session?.onMs ?: 0, s.session?.onDrop ?: 0.0, s.lifeOnMs, s.lifeOnDrop)
+
+    fun offRate(s: EngineState): Double? =
+        blend(s.session?.offMs ?: 0, s.session?.offDrop ?: 0.0, s.lifeOffMs, s.lifeOffDrop)
+
+    /** Recent use counts for more than the long-term pattern. */
+    private fun blend(ms: Long, drop: Double, lifeMs: Long, lifeDrop: Double): Double? {
+        val now = rate(ms, drop)
+        val life = rate(lifeMs, lifeDrop)
+        return if (now != null && life != null) now * 0.6 + life * 0.4 else now ?: life
+    }
+
+    fun msLeft(level: Int, ratePerHour: Double?): Long? =
+        if (ratePerHour == null || ratePerHour <= 0) null else (level / ratePerHour * HOUR).toLong()
+
+    /** Phones report the charge counter in µAh or mAh. Returns µAh, or null if implausible. */
+    fun normalizeUah(raw: Long, level: Int): Long? {
+        if (raw <= 0 || level <= 0) return null
+        val implied = raw * 100.0 / level
+        return when (implied) {
+            in 1_000_000.0..30_000_000.0 -> raw
+            in 1_000.0..30_000.0 -> raw * 1000
+            else -> null
+        }
+    }
+
+    /** Phones report current in µA or mA, with either sign. Returns the size in mA. */
+    fun normalizeMa(raw: Int): Int? {
+        if (raw == 0 || raw == Int.MIN_VALUE) return null
+        val a = abs(raw)
+        return if (a >= 15_000) a / 1000 else a
+    }
+
+    /** Weighted average of recent measurements, ignoring any far from the median. */
+    fun capacity(samples: List<CapacitySample>): Double? {
+        if (samples.isEmpty()) return null
+        val median = samples.map { it.mah }.sorted()[samples.size / 2]
+        val good = samples.filter { abs(it.mah - median) <= median * 0.15 }
+        return good.sumOf { it.mah * it.weight } / good.sumOf { it.weight }
+    }
+}

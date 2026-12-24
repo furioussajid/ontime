@@ -1,0 +1,116 @@
+package com.ontime.battery.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import com.ontime.battery.MainActivity
+import com.ontime.battery.R
+import com.ontime.battery.core.EngineState
+import kotlin.math.roundToInt
+
+class Notes(private val context: Context) {
+    private val manager = context.getSystemService(NotificationManager::class.java)
+    private var heatAt = -HOUR
+    private var drainAt = -HOUR
+
+    init {
+        manager.createNotificationChannel(
+            NotificationChannel(ONGOING, "Tracking", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shows the running screen-on time"
+                setShowBadge(false)
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(ALERTS, "Battery alerts", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Overheating and unusually fast drain"
+            },
+        )
+    }
+
+    fun ongoing(s: EngineState?): Notification {
+        val b = NotificationCompat.Builder(context, ONGOING)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentIntent(open())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        val session = s?.session
+        val last = s?.last
+        if (session == null || last == null) {
+            return b.setContentTitle("Waiting for a full charge")
+                .setContentText("Charge to 100%, or start counting now.")
+                .setShowWhen(false)
+                .addAction(0, "Count from now", startNow())
+                .build()
+        }
+        b.setContentText("${session.startLevel}% to ${last.level}%")
+            .addAction(0, "Count from ${last.level}%", startNow())
+        if (last.plugged) {
+            b.setContentTitle("Paused while charging").setShowWhen(false)
+        } else {
+            // The system draws the ticking clock, so the app never wakes up to update it.
+            val onNow = session.onMs + (SystemClock.elapsedRealtime() - last.elapsed).coerceAtLeast(0)
+            b.setContentTitle("Screen-on time")
+                .setUsesChronometer(true)
+                .setShowWhen(true)
+                .setWhen(System.currentTimeMillis() - onNow)
+        }
+        return b.build()
+    }
+
+    fun showOngoing(s: EngineState) = manager.notify(ID_ONGOING, ongoing(s))
+
+    fun checkHeat(tempC: Float, plugged: Boolean, now: Long) {
+        val limit = if (plugged) 42f else 45f
+        if (tempC < limit || now - heatAt < HOUR) return
+        heatAt = now
+        alert(
+            ID_HEAT, "Battery is ${tempC.roundToInt()}°C",
+            if (plugged) "Remove the case, stop heavy use, or unplug until it cools."
+            else "Close heavy apps and move the phone somewhere cooler.",
+        )
+    }
+
+    fun fastDrain(now: Double, usual: Double, at: Long) {
+        if (at - drainAt < HOUR) return
+        drainAt = at
+        alert(
+            ID_DRAIN, "Battery is dropping fast",
+            "${now.roundToInt()}% per hour, usually ${usual.roundToInt()}%. Open Apps to see what is using it.",
+        )
+    }
+
+    private fun alert(id: Int, title: String, text: String) = manager.notify(
+        id,
+        NotificationCompat.Builder(context, ALERTS)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(title).setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open()).setAutoCancel(true).build(),
+    )
+
+    private fun open() = PendingIntent.getActivity(
+        context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun startNow() = PendingIntent.getService(
+        context, 1,
+        Intent(context, TrackerService::class.java).setAction(TrackerService.START_MANUAL),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    companion object {
+        const val ID_ONGOING = 1
+        private const val ID_HEAT = 2
+        private const val ID_DRAIN = 3
+        private const val ONGOING = "ongoing"
+        private const val ALERTS = "alerts"
+        private const val HOUR = 3_600_000L
+    }
+}

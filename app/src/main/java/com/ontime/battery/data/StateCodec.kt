@@ -1,0 +1,66 @@
+package com.ontime.battery.data
+
+import com.ontime.battery.core.*
+import org.json.JSONObject
+
+/** Saves the running state so tracking survives an app kill or reboot. */
+object StateCodec {
+    fun encode(s: EngineState): String = JSONObject().apply {
+        s.last?.let { r ->
+            put("last", JSONObject().apply {
+                put("elapsed", r.elapsed); put("wall", r.wall); put("boot", r.boot)
+                put("level", r.level); put("plugged", r.plugged); put("full", r.full)
+                put("screenOn", r.screenOn); r.uah?.let { put("uah", it) }
+            })
+        }
+        s.session?.let { x ->
+            put("session", JSONObject().apply {
+                put("trigger", x.trigger.name); put("start", x.start); put("startLevel", x.startLevel)
+                put("end", x.end); put("endLevel", x.endLevel); put("onMs", x.onMs); put("offMs", x.offMs)
+                put("onDrop", x.onDrop); put("offDrop", x.offDrop); put("gapDrop", x.gapDrop)
+            })
+        }
+        s.charge?.let { c ->
+            put("charge", JSONObject().apply {
+                put("sl", c.startLevel); put("su", c.startUah); put("el", c.endLevel); put("eu", c.endUah)
+            })
+        }
+        put("armed", s.armed)
+        put("pendOnMs", s.pendOnMs); put("pendOffMs", s.pendOffMs)
+        put("pendOnUah", s.pendOnUah); put("pendOffUah", s.pendOffUah)
+        put("fine", s.fineCounter)
+        put("lifeOnMs", s.lifeOnMs); put("lifeOffMs", s.lifeOffMs)
+        put("lifeOnDrop", s.lifeOnDrop); put("lifeOffDrop", s.lifeOffDrop)
+        put("chargedPct", s.chargedPct)
+    }.toString()
+
+    fun decode(text: String): EngineState {
+        val o = JSONObject(text)
+        return EngineState(
+            last = o.optJSONObject("last")?.let {
+                Reading(
+                    it.getLong("elapsed"), it.getLong("wall"), it.getInt("boot"), it.getInt("level"),
+                    it.getBoolean("plugged"), it.getBoolean("full"), it.getBoolean("screenOn"),
+                    if (it.has("uah")) it.getLong("uah") else null,
+                )
+            },
+            session = o.optJSONObject("session")?.let {
+                Session(
+                    Trigger.valueOf(it.getString("trigger")), it.getLong("start"), it.getInt("startLevel"),
+                    it.getLong("end"), it.getInt("endLevel"), it.getLong("onMs"), it.getLong("offMs"),
+                    it.getDouble("onDrop"), it.getDouble("offDrop"), it.getDouble("gapDrop"),
+                )
+            },
+            armed = o.getBoolean("armed"),
+            pendOnMs = o.getLong("pendOnMs"), pendOffMs = o.getLong("pendOffMs"),
+            pendOnUah = o.getLong("pendOnUah"), pendOffUah = o.getLong("pendOffUah"),
+            fineCounter = o.getBoolean("fine"),
+            lifeOnMs = o.getLong("lifeOnMs"), lifeOffMs = o.getLong("lifeOffMs"),
+            lifeOnDrop = o.getDouble("lifeOnDrop"), lifeOffDrop = o.getDouble("lifeOffDrop"),
+            chargedPct = o.getDouble("chargedPct"),
+            charge = o.optJSONObject("charge")?.let {
+                ChargeRun(it.getInt("sl"), it.getLong("su"), it.getInt("el"), it.getLong("eu"))
+            },
+        )
+    }
+}
