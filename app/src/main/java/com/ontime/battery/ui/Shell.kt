@@ -21,9 +21,12 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,7 +45,7 @@ import kotlinx.coroutines.launch
 class SetupItem(val title: String, val why: String, val action: String, val run: () -> Unit)
 
 private val tabs = listOf(
-    "Now" to R.drawable.ic_now, "Apps" to R.drawable.ic_apps,
+    "Now" to R.drawable.ic_now, "Apps" to R.drawable.ic_apps, "Charge" to R.drawable.ic_charge,
     "Health" to R.drawable.ic_health, "History" to R.drawable.ic_history,
 )
 
@@ -56,7 +59,8 @@ fun Shell(live: LiveState?, setup: List<SetupItem>, usageAllowed: Boolean, askUs
             if (live != null) when (page) {
                 0 -> NowScreen(live, setup, onStart)
                 1 -> AppsScreen(live, usageAllowed, askUsage)
-                2 -> HealthScreen(live)
+                2 -> ChargeScreen(live)
+                3 -> HealthScreen(live)
                 else -> HistoryScreen(live)
             }
         }
@@ -72,7 +76,7 @@ fun Shell(live: LiveState?, setup: List<SetupItem>, usageAllowed: Boolean, askUs
                         .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(Modifier.clip(RoundedCornerShape(16.dp)).background(pill).padding(horizontal = 18.dp, vertical = 5.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(16.dp)).background(pill).padding(horizontal = 14.dp, vertical = 5.dp)) {
                         Icon(painterResource(icon), null, Modifier.size(22.dp), tint = iconTint)
                     }
                     Text(label, Modifier.padding(top = 3.dp), style = Type.small, color = tint)
@@ -107,6 +111,27 @@ fun SetupCard(items: List<SetupItem>) {
                 LinkButton(it.action, onClick = it.run)
             }
         }
+    }
+}
+
+@Composable
+fun SwitchRow(title: String, text: String, on: Boolean, set: (Boolean) -> Unit) {
+    val p = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = set),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 14.dp)) {
+            Text(title, style = Type.strong, color = p.ink)
+            Text(text, Modifier.padding(top = 4.dp), style = Type.body, color = p.soft)
+        }
+        Switch(
+            on, null,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = p.sun, checkedThumbColor = p.onSun,
+                uncheckedTrackColor = p.line, uncheckedThumbColor = p.soft, uncheckedBorderColor = p.soft,
+            ),
+        )
     }
 }
 

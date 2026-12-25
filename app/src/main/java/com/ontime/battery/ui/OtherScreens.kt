@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -38,14 +40,19 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.ontime.battery.core.CapacitySample
 import com.ontime.battery.core.Estimates
+import com.ontime.battery.core.Rest
 import com.ontime.battery.core.Session
 import com.ontime.battery.core.Trigger
+import com.ontime.battery.core.Wear
 import com.ontime.battery.data.AppDrain
+import com.ontime.battery.data.Charge
 import com.ontime.battery.data.Db
 import com.ontime.battery.data.Habits
 import com.ontime.battery.data.Prefs
+import com.ontime.battery.data.WearReport
 import com.ontime.battery.data.suggestedDesignMah
 import com.ontime.battery.service.LiveState
+import com.ontime.battery.service.Tracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -55,7 +62,7 @@ private const val DAY = 86_400_000L
 
 // ---------- Apps ----------
 
-private class AppRow(val label: String, val icon: ImageBitmap?, val drain: AppDrain) {
+internal class AppRow(val label: String, val icon: ImageBitmap?, val drain: AppDrain) {
     val rate = Estimates.rate(drain.ms, drain.drop, minMs = 5 * 60_000, minDrop = 0.5)
 }
 
@@ -102,21 +109,11 @@ fun AppsScreen(live: LiveState, usageAllowed: Boolean, askUsage: () -> Unit) {
                 val top = list.maxOf { it.drain.drop }.coerceAtLeast(0.1)
                 Card {
                     list.forEachIndexed { i, r ->
-                        Row(Modifier.padding(top = if (i == 0) 0.dp else 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (r.icon != null) Image(r.icon, null, Modifier.size(40.dp))
-                            else Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(p.line))
-                            Column(Modifier.padding(start = 14.dp)) {
-                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                                    Text(r.label, Modifier.weight(1f), style = Type.strong, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(percent(r.drain.drop), Modifier.padding(start = 8.dp), style = Type.strong, color = p.ink)
-                                }
-                                Bar((r.drain.drop / top).toFloat(), p.sun, Modifier.padding(vertical = 6.dp))
-                                Text(
-                                    duration(r.drain.ms) + (r.rate?.let { ", drops ${percent(it)} per hour" } ?: ""),
-                                    style = Type.small, color = p.soft,
-                                )
-                            }
-                        }
+                        AppLine(
+                            r, percent(r.drain.drop), (r.drain.drop / top).toFloat(), p.sun,
+                            duration(r.drain.ms) + (r.rate?.let { ", drops ${percent(it)} per hour" } ?: ""),
+                            first = i == 0,
+                        )
                     }
                 }
             }
@@ -133,9 +130,26 @@ fun AppsScreen(live: LiveState, usageAllowed: Boolean, askUsage: () -> Unit) {
     }
 }
 
+@Composable
+internal fun AppLine(r: AppRow, value: String, fraction: Float, color: Color, detail: String, first: Boolean = false) {
+    val p = LocalPalette.current
+    Row(Modifier.padding(top = if (first) 0.dp else 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (r.icon != null) Image(r.icon, null, Modifier.size(40.dp))
+        else Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(p.line))
+        Column(Modifier.padding(start = 14.dp)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                Text(r.label, Modifier.weight(1f), style = Type.strong, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(value, Modifier.padding(start = 8.dp), style = Type.strong, color = p.ink)
+            }
+            Bar(fraction, color, Modifier.padding(vertical = 6.dp))
+            Text(detail, style = Type.small, color = p.soft)
+        }
+    }
+}
+
 private val iconCache = HashMap<String, Pair<String, ImageBitmap?>>()
 
-private fun load(context: Context, d: AppDrain): AppRow {
+internal fun load(context: Context, d: AppDrain): AppRow {
     val (label, icon) = synchronized(iconCache) {
         iconCache.getOrPut(d.pkg) {
             val pm = context.packageManager
@@ -151,7 +165,10 @@ private fun load(context: Context, d: AppDrain): AppRow {
 
 // ---------- Health ----------
 
-private class HealthData(val caps: List<CapacitySample>, val habits: Habits, val suggested: Int?)
+private class HealthData(
+    val caps: List<CapacitySample>, val habits: Habits, val suggested: Int?,
+    val wear: WearReport, val wearRows: List<AppRow>, val trend: List<CapacitySample>, val test: List<Charge>,
+)
 
 @Composable
 fun HealthScreen(live: LiveState) {
@@ -160,16 +177,26 @@ fun HealthScreen(live: LiveState) {
     val prefs = remember { Prefs(context) }
     var design by remember { mutableIntStateOf(prefs.designMah) }
     var editing by remember { mutableStateOf(false) }
-    val data by produceState<HealthData?>(null, live.revision) {
+    var testSince by remember { mutableLongStateOf(prefs.testSince) }
+    var testEnd by remember(live.revision) { mutableLongStateOf(prefs.testEnd) }
+    val data by produceState<HealthData?>(null, live.revision, testSince, testEnd) {
         value = withContext(Dispatchers.IO) {
             val db = Db.get(context)
-            HealthData(db.capacities(), db.habits(System.currentTimeMillis() - 7 * DAY), suggestedDesignMah(context))
+            val wear = db.wear(live.engine.session, Tracker.REPORT_EVERY)
+            HealthData(
+                db.capacities(), db.habits(System.currentTimeMillis() - 7 * DAY), suggestedDesignMah(context),
+                wear, wear.apps.take(8).map { load(context, AppDrain(it.pkg, it.ms, it.wear)) },
+                db.capacities(days = 36_500, limit = 1000),
+                if (testSince > 0) db.charges(testSince, if (testEnd > 0) testEnd else Long.MAX_VALUE)
+                    .filter { it.countsForTest && it.start >= testSince } else emptyList(),
+            )
         }
     }
     val d = data ?: return
     val measured = Estimates.capacity(d.caps)
     val capacity = measured ?: Estimates.roughCapacity(live.engine)
     val original = if (design > 0) design else d.suggested ?: 0
+    val error = if (measured == null) 0.08 else Estimates.capacityError(d.caps)
 
     Page {
         Text("Battery health", style = Type.title, color = p.ink)
@@ -207,8 +234,8 @@ fun HealthScreen(live: LiveState) {
                 }
                 val n = d.caps.count { it.weight == CapacitySample.FULL }
                 Text(
-                    "Holds about ${capacity.roundToInt()} mAh. " + when {
-                        measured == null -> "This is a rough estimate from the current level. Charge to 100% for an accurate result."
+                    "Holds about ${capacity.roundToInt()} mAh, give or take ${(error * 100).roundToInt()}%. " + when {
+                        measured == null -> "This is a rough estimate from the current level."
                         n == 0 -> "Measured from partial charges. A charge to 100% is more accurate."
                         else -> "Measured at $n full ${if (n == 1) "charge" else "charges"}."
                     },
@@ -224,6 +251,29 @@ fun HealthScreen(live: LiveState) {
                 Modifier.padding(top = 8.dp).offset(x = (-12).dp),
             ) { editing = true }
         }
+
+        TestCard(live, d.test, testSince, testEnd, original) { on ->
+            prefs.testSince = if (on) System.currentTimeMillis() else 0
+            prefs.testEnd = 0
+            testSince = prefs.testSince
+            testEnd = 0
+        }
+
+        TrendCard(d.trend, original)
+
+        Card {
+            Text("How it is measured", style = Type.strong, color = p.ink)
+            val full = d.caps.filter { it.weight == CapacitySample.FULL }
+            Fact("Read at a full charge", Estimates.capacity(full)?.let { "${it.roundToInt()} mAh" } ?: "Not yet", Modifier.padding(top = 12.dp))
+            Fact("Counted while charging", Estimates.countedCapacity(d.caps)?.let { "${it.roundToInt()} mAh" } ?: "Not yet", Modifier.padding(top = 10.dp))
+            Fact("Full charges measured", "${full.size}", Modifier.padding(top = 10.dp))
+            Text(
+                "Every battery app reads the same chip inside the phone, so only a service centre can check it independently.",
+                Modifier.padding(top = 12.dp), style = Type.small, color = p.soft,
+            )
+        }
+
+        WearCard(d, Wear.lossPerCycle(if (original > 0) capacity?.let { it / original * 100 } else null, live.cycles))
 
         Card {
             live.cycles?.let { Fact("Charge cycles", "$it") }
@@ -258,7 +308,7 @@ fun HealthScreen(live: LiveState) {
             text = {
                 Column {
                     Text(
-                        "Enter the battery size from your phone's specifications." +
+                        "Enter the battery size from your phone's specifications. Some list a typical size and a smaller rated size. Either works, but the percentage differs, so keep to one." +
                             if (design == 0 && d.suggested != null) " The number filled in is what Android reports, which can be wrong." else "",
                         Modifier.padding(bottom = 14.dp), style = Type.body,
                     )
@@ -280,6 +330,48 @@ fun HealthScreen(live: LiveState) {
                 }
             },
             dismissButton = { LinkButton("Cancel") { editing = false } },
+        )
+    }
+}
+
+@Composable
+private fun WearCard(d: HealthData, perCycle: Double) {
+    val p = LocalPalette.current
+    val w = d.wear
+    Card {
+        Text("What wears your battery", style = Type.strong, color = p.ink)
+        if (d.wearRows.isEmpty()) {
+            Text(
+                "The report starts once apps have used some battery in a session.",
+                Modifier.padding(top = 6.dp), style = Type.body, color = p.soft,
+            )
+            return@Card
+        }
+        val days = (System.currentTimeMillis() - w.since) / DAY.toDouble()
+        val total = w.apps.sumOf { it.wear } + w.idle
+        fun perYear(wear: Double) = Wear.lossPerYear(wear, days, perCycle)
+        Text(
+            if (w.sessions < Tracker.REPORT_EVERY) "Early result from ${w.sessions} of ${Tracker.REPORT_EVERY} sessions. It gets steadier with each one."
+            else "From your last ${w.sessions} sessions.",
+            Modifier.padding(top = 6.dp), style = Type.body, color = p.soft,
+        )
+        Text(
+            "At this pace, use costs about ${percent(perYear(total))} of health a year.",
+            Modifier.padding(top = 6.dp), style = Type.body, color = p.ink,
+        )
+        val top = maxOf(w.apps.first().wear, w.idle)
+        d.wearRows.forEachIndexed { i, r ->
+            val app = w.apps[i]
+            AppLine(
+                r, "${(app.wear / total * 100).roundToInt()}%", (app.wear / top).toFloat(), p.alarm,
+                "About ${percent(perYear(app.wear))} of health a year" +
+                    (app.tempC?.let { ", battery at ${it.roundToInt()}°C" } ?: ""),
+            )
+        }
+        Fact("Screen off and background", "${(w.idle / total * 100).roundToInt()}%", Modifier.padding(top = 18.dp))
+        Text(
+            "An estimate from charge used and heat. Phones do not measure health loss for each app. Use while charging is listed under Charge.",
+            Modifier.padding(top = 14.dp), style = Type.small, color = p.soft,
         )
     }
 }
@@ -320,12 +412,13 @@ private fun tips(live: LiveState, h: Habits): List<Pair<String, String>> = build
 fun HistoryScreen(live: LiveState) {
     val p = LocalPalette.current
     val context = LocalContext.current
-    val list by produceState<List<Session>?>(null, live.revision) {
-        value = withContext(Dispatchers.IO) { Db.get(context).sessions() }
+    val data by produceState<Pair<List<Session>, List<Rest>>?>(null, live.revision) {
+        value = withContext(Dispatchers.IO) { Db.get(context).run { sessions() to rests() } }
     }
-    val sessions = list ?: return
+    val (sessions, rests) = data ?: return
     Page {
         Text("History", style = Type.title, color = p.ink)
+        RestCard(rests)
         if (sessions.isEmpty()) Card {
             Text("No finished sessions", style = Type.strong, color = p.ink)
             Text(
@@ -342,6 +435,10 @@ fun HistoryScreen(live: LiveState) {
                     Text("${s.startLevel}% to ${s.endLevel}%", style = Type.body, color = p.ink)
                 }
                 Bar(s.onMs.toFloat() / longest, p.sun, Modifier.padding(vertical = 8.dp))
+                Text(
+                    "Screen off ${duration(s.offMs)}, total ${duration(s.totalMs)}",
+                    Modifier.padding(bottom = 2.dp), style = Type.small, color = p.soft,
+                )
                 val rate = Estimates.rate(s.onMs, s.onDrop)
                 Text(
                     (if (s.trigger == Trigger.FULL) "From a full charge" else "Started by hand") +
@@ -350,5 +447,6 @@ fun HistoryScreen(live: LiveState) {
                 )
             }
         }
+        ExportCard()
     }
 }

@@ -6,9 +6,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import androidx.core.app.NotificationCompat
 import com.ontime.battery.MainActivity
 import com.ontime.battery.R
+import com.ontime.battery.core.ChargeLog
 import com.ontime.battery.core.EngineState
 import com.ontime.battery.ui.duration
 import kotlin.math.roundToInt
@@ -28,7 +31,18 @@ class Notes(private val context: Context) {
         )
         manager.createNotificationChannel(
             NotificationChannel(ALERTS, "Battery alerts", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Overheating and unusually fast drain"
+                description = "Overheating, unusually fast drain and finished reports"
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHARGE, "Charge alarm", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Sounds at the level you choose"
+                enableVibration(true)
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+                )
             },
         )
     }
@@ -89,14 +103,42 @@ class Notes(private val context: Context) {
         )
     }
 
+    fun chargeAlarm(level: Int) = manager.notify(
+        ID_CHARGE,
+        build(CHARGE, "Battery is at $level%", "Unplug now to reduce wear.")
+            .setCategory(NotificationCompat.CATEGORY_ALARM).setPriority(NotificationCompat.PRIORITY_HIGH).build(),
+    )
+
+    fun testChargeDone() = manager.notify(
+        ID_CHARGE, build(ALERTS, "Capacity test: this charge is complete", "You can unplug now.").build(),
+    )
+
+    fun clearCharge() = manager.cancel(ID_CHARGE)
+
+    fun testStep(done: Int, mah: Double) = alert(
+        ID_TEST,
+        if (done >= ChargeLog.TEST_CHARGES) "Your capacity report is ready" else "Capacity test: $done of ${ChargeLog.TEST_CHARGES} done",
+        "This charge measured ${mah.roundToInt()} mAh. " +
+            if (done >= ChargeLog.TEST_CHARGES) "Open Health to see the report." else "Next time, start again at ${ChargeLog.TEST_START}% or lower.",
+    )
+
+    fun testMissed(why: String) = alert(ID_TEST, "Capacity test: this charge did not count", why)
+
+    fun wearReport(sessions: Int) = alert(
+        ID_REPORT, "Your battery wear report is ready",
+        "$sessions sessions recorded. Open Health to see which apps wear the battery most.",
+    )
+
     private fun alert(id: Int, title: String, text: String) = manager.notify(
         id,
-        NotificationCompat.Builder(context, ALERTS)
-            .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(title).setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(open()).setAutoCancel(true).build(),
+        build(ALERTS, title, text).build(),
     )
+
+    private fun build(channel: String, title: String, text: String) = NotificationCompat.Builder(context, channel)
+        .setSmallIcon(R.drawable.ic_stat)
+        .setContentTitle(title).setContentText(text)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        .setContentIntent(open()).setAutoCancel(true)
 
     private fun open() = PendingIntent.getActivity(
         context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
@@ -112,6 +154,10 @@ class Notes(private val context: Context) {
         const val ID_ONGOING = 1
         private const val ID_HEAT = 2
         private const val ID_DRAIN = 3
+        private const val ID_REPORT = 4
+        private const val ID_CHARGE = 5
+        private const val ID_TEST = 6
+        private const val CHARGE = "charge"
         private const val ONGOING = "ongoing"
         private const val ALERTS = "alerts"
         private const val HOUR = 3_600_000L

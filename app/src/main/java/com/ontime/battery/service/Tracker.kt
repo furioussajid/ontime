@@ -31,12 +31,16 @@ class Tracker(private val context: Context, private val notes: Notes) {
 
     private var uptimeAt = 0L
     private var polledAt = 0L
+    private var charge: ChargeLog? = null
+    private var collectedAt = 0L
+    private var restsAt = 0L
 
     fun start() {
         polledAt = SystemClock.uptimeMillis()
         val repair = prefs.needsRepair()
         state = prefs.loadState()
         if (repair) repairSession()
+        charge = prefs.loadCharge()
         val r = read(sticky()) ?: return
         val last = state.last
         if (last == null) {
@@ -74,6 +78,7 @@ class Tracker(private val context: Context, private val notes: Notes) {
         if (up - polledAt > everyMs + FROZEN_MS) prefs.frozenAt = System.currentTimeMillis()
         polledAt = up
         onEvent()
+        if (SystemClock.elapsedRealtime() - restsAt > 3_600_000) findRests()
     }
 
     /** Brings stored app times up to date, for when a screen opens. */
@@ -81,8 +86,9 @@ class Tracker(private val context: Context, private val notes: Notes) {
         val r = read(sticky()) ?: return
         val before = state
         apply(r, force = true)
+        findRests()
         if (before.session != null && !r.plugged) {
-            state.session?.let { db.addAppTime(it.start, usage.collect(r.wall)) }
+            state.session?.let { db.addAppTime(it.start, usage.collect(r.wall), tempC()) }
             revision++
         }
         publish()
@@ -125,7 +131,8 @@ class Tracker(private val context: Context, private val notes: Notes) {
             return
         }
 
-        if (levelChanged || plugChanged || restarted || (screenChanged && !r.screenOn)) collectApps(before, r)
+        val due = r.plugged && r.elapsed - collectedAt > 300_000
+        if (levelChanged || plugChanged || restarted || due || (screenChanged && !r.screenOn)) collectApps(before, r)
         commit(Engine.step(before, r, span(last, r, restarted)), r, before)
 
         if (levelChanged || plugChanged) {
@@ -143,15 +150,26 @@ class Tracker(private val context: Context, private val notes: Notes) {
     }
 
     private fun collectApps(before: EngineState, r: Reading) {
-        val session = before.session ?: return
-        if (before.last?.plugged == false) db.addAppTime(session.start, usage.collect(r.wall))
+        collectedAt = r.elapsed
+        val times = usage.collect(r.wall)
+        if (before.last?.plugged == true) db.addChargeUse(localDay(r.wall), times, tempC())
+        else before.session?.let { db.addAppTime(it.start, times, tempC()) }
     }
 
     private fun commit(step: Step, r: Reading, before: EngineState?) {
         val old = before?.session
-        if (old != null && step.onDropAdded > 0) db.shareDrop(old.start, step.onDropAdded)
-        step.finished?.let { db.saveSession(it); revision++ }
-        step.capacity?.let { db.addCapacity(it); revision++ }
+        if (old != null && step.onDropAdded > 0) db.shareDrop(old.start, step.onDropAdded, Wear.heatFactor(tempC()))
+        step.finished?.let {
+            db.saveSession(it)
+            revision++
+            val count = db.sessionCount()
+            if (count % REPORT_EVERY == 0) notes.wearReport(count)
+        }
+        if (step.capacity.isNotEmpty()) {
+            step.capacity.forEach(db::addCapacity)
+            revision++
+        }
+        followCharge(before?.last, r, step.capacity)
         state = step.state
         uptimeAt = SystemClock.uptimeMillis()
 
@@ -175,10 +193,77 @@ class Tracker(private val context: Context, private val notes: Notes) {
 
     private fun save(r: Reading) {
         savedAt = r.elapsed
-        prefs.saveState(state)
+        saveNow()
     }
 
-    fun saveNow() = prefs.saveState(state)
+    fun saveNow() {
+        prefs.saveState(state)
+        prefs.saveCharge(charge)
+    }
+
+    private fun followCharge(last: Reading?, r: Reading, measured: List<CapacitySample>) {
+        val i = info
+        val mv = i?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+        val volts = if (mv > 1000) mv / 1000.0 else mv.toDouble()
+        val (now, done) = ChargeLog.next(charge, last, r, Plug(tempC(), volts, i?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0))
+        charge = now
+        if (done != null) {
+            notes.clearCharge()
+            if (done.worthKeeping) {
+                db.saveCharge(
+                    done, measured.firstOrNull { it.weight == CapacitySample.FULL }?.mah,
+                    measured.firstOrNull { it.weight in 50 until CapacitySample.FULL }?.mah,
+                )
+                revision++
+                if (prefs.testRunning) testProgress(done)
+            }
+        }
+        if (now == null) return
+        val alarm = prefs.alarmLevel
+        // The test needs a full charge, so the alarm waits until it is over.
+        if (prefs.testRunning) {
+            if (!now.reminded && now.countsForTest && r.wall - now.fullAt!! >= TOP_UP_MS) {
+                notes.testChargeDone()
+                charge = now.copy(reminded = true)
+            }
+        } else if (alarm > 0 && !now.alarmed && now.startLevel < alarm && r.level >= alarm) {
+            notes.chargeAlarm(r.level)
+            charge = now.copy(alarmed = true)
+        }
+    }
+
+    private fun testProgress(done: ChargeLog) {
+        val good = db.charges(prefs.testSince).filter { it.countsForTest && it.start >= prefs.testSince }
+        val latest = good.firstOrNull { it.start == done.start }
+        if (latest == null) {
+            if (done.start >= prefs.testSince) done.testMiss(measured = false)?.let(notes::testMissed)
+            return
+        }
+        if (good.size >= ChargeLog.TEST_CHARGES) prefs.testEnd = latest.end
+        notes.testStep(good.size, latest.readMah!!)
+    }
+
+    /** Looks back through Android's screen log for long rests, such as last night. */
+    private fun findRests() {
+        restsAt = SystemClock.elapsedRealtime()
+        val now = System.currentTimeMillis()
+        val from = now - 36 * 3_600_000L
+        val points = db.levels(from - 12 * 3_600_000L)
+        if (points.isEmpty()) return
+        val levels = points.map { it.wall to it.level }
+        for ((start, end) in Rests.find(usage.screenChanges(from, now), now)) {
+            // Nothing was recorded that early, so the start level is unknown.
+            if (start < points.first().wall) continue
+            val a = Rests.levelAt(levels, start) ?: continue
+            val b = Rests.levelAt(levels, end) ?: continue
+            val charged = points.any { it.plugged && it.wall in start..end } ||
+                points.lastOrNull { it.wall <= start }?.plugged == true || b > a
+            db.saveRest(localDay(end), Rest(start, end, a, b, charged))
+        }
+        revision++
+    }
+
+    private fun localDay(wall: Long) = (wall + java.util.TimeZone.getDefault().getOffset(wall)) / 86_400_000
 
     private fun publish() {
         val i = info ?: return
@@ -187,7 +272,7 @@ class Tracker(private val context: Context, private val notes: Notes) {
         } else null
         Live.state.value = LiveState(
             state, tempC(), i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0),
-            i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0), cycles, revision,
+            i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0), cycles, revision, charge,
         )
     }
 
@@ -215,7 +300,11 @@ class Tracker(private val context: Context, private val notes: Notes) {
         )
     }
 
-    private companion object {
-        const val FROZEN_MS = 120_000L
+    companion object {
+        private const val FROZEN_MS = 120_000L
+        private const val TOP_UP_MS = 30L * 60_000
+
+        /** Sessions in one wear report. */
+        const val REPORT_EVERY = 5
     }
 }

@@ -3,6 +3,7 @@ package com.ontime.battery.data
 import android.annotation.SuppressLint
 import android.content.Context
 import androidx.core.content.edit
+import com.ontime.battery.core.ChargeLog
 import com.ontime.battery.core.EngineState
 
 class Prefs(context: Context) {
@@ -21,6 +22,25 @@ class Prefs(context: Context) {
         set(v) = p.edit { putLong("frozenAt", v) }
 
     fun saveState(s: EngineState) = p.edit { putString("state", StateCodec.encode(s)) }
+
+    fun loadCharge(): ChargeLog? = p.getString("charge", null)
+        ?.let { runCatching { StateCodec.decodeCharge(it) }.getOrNull() }
+
+    fun saveCharge(c: ChargeLog?) = p.edit { if (c == null) remove("charge") else putString("charge", StateCodec.encodeCharge(c)) }
+
+    /** Level that sounds the charge alarm, or 0 when it is off. */
+    var alarmLevel: Int
+        get() = p.getInt("alarmLevel", 0)
+        set(v) = p.edit { putInt("alarmLevel", v) }
+
+    /** Capacity test: when it was turned on, and when its report was finished. 0 means not yet. */
+    var testSince: Long
+        get() = p.getLong("testSince", 0)
+        set(v) = p.edit { putLong("testSince", v) }
+    var testEnd: Long
+        get() = p.getLong("testEnd", 0)
+        set(v) = p.edit { putLong("testEnd", v) }
+    val testRunning: Boolean get() = testSince > 0 && testEnd == 0L
 
     /** Capacity when new, as confirmed by the user. */
     var designMah: Int

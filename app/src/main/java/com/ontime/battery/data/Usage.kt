@@ -59,6 +59,19 @@ class Usage(private val context: Context) {
         return out
     }
 
+    /** Every moment the screen went on or off. */
+    fun screenChanges(from: Long, to: Long): List<Pair<Long, Boolean>> {
+        if (!allowed()) return emptyList()
+        val out = ArrayList<Pair<Long, Boolean>>()
+        each(from, to) { type, _, at ->
+            when (type) {
+                UsageEvents.Event.SCREEN_INTERACTIVE, UsageEvents.Event.DEVICE_STARTUP -> out += at to true
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE, UsageEvents.Event.DEVICE_SHUTDOWN -> out += at to false
+            }
+        }
+        return out
+    }
+
     /** Whether the screen was on at a past moment, judged by the last change before it. */
     fun wasScreenOn(wall: Long): Boolean {
         var on = false

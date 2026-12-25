@@ -17,6 +17,7 @@ data class Session(
     /** Drain that happened while tracking was interrupted and could not be split. */
     val gapDrop: Double = 0.0,
 ) {
+    val totalMs: Long get() = onMs + offMs
     val used: Double get() = onDrop + offDrop + gapDrop
     val worthKeeping: Boolean get() = onMs >= 60_000 || used >= 1.0
 }
@@ -79,7 +80,7 @@ data class Step(
     val finished: Session? = null,
     val onMsAdded: Long = 0,
     val onDropAdded: Double = 0.0,
-    val capacity: CapacitySample? = null,
+    val capacity: List<CapacitySample> = emptyList(),
 )
 
 /** Screen-on time since the previous reading, taken from Android's log. Null when it cannot be known. */
@@ -153,7 +154,7 @@ object Engine {
         if (rise > 0) state = state.copy(chargedPct = state.chargedPct + rise)
 
         state = followCharge(state, last, r)
-        var capacity: CapacitySample? = null
+        var capacity = emptyList<CapacitySample>()
         if (!r.plugged) {
             capacity = measure(state, r.wall)
             state = state.copy(charge = null, fullUah = null, fullSure = false)
@@ -245,16 +246,20 @@ object Engine {
         return s.copy(charge = next)
     }
 
-    private fun measure(s: EngineState, wall: Long): CapacitySample? {
+    /** Up to two independent results: the reading at full, and the charge counted on the way up. */
+    private fun measure(s: EngineState, wall: Long): List<CapacitySample> {
         // A counter that only moves with the level is calculated from it, and proves nothing.
-        if (!s.fineCounter) return null
-        fun sample(mah: Double, weight: Int) =
-            if (mah in 500.0..30_000.0) CapacitySample(wall, mah, weight) else null
-        s.fullUah?.let { return sample(it / 1000.0, if (s.fullSure) CapacitySample.FULL else 60) }
-        val run = s.charge ?: return null
-        val span = run.endLevel - run.startLevel
-        if (span < MIN_CHARGE_SPAN) return null
-        return sample((run.endUah - run.startUah) / 1000.0 / span * 100, span.coerceAtMost(99))
+        if (!s.fineCounter) return emptyList()
+        val out = ArrayList<CapacitySample>(2)
+        fun add(mah: Double, weight: Int) {
+            if (mah in 500.0..30_000.0) out += CapacitySample(wall + out.size, mah, weight)
+        }
+        s.fullUah?.let { add(it / 1000.0, if (s.fullSure) CapacitySample.FULL else 60) }
+        s.charge?.let { run ->
+            val span = run.endLevel - run.startLevel
+            if (span >= MIN_CHARGE_SPAN) add((run.endUah - run.startUah) / 1000.0 / span * 100, span.coerceAtMost(99))
+        }
+        return out
     }
 
     private fun EngineState.clearPending() =

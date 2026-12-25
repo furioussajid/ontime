@@ -4,13 +4,17 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +43,7 @@ import com.ontime.battery.service.LiveState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /** An older reading says nothing about now: the screen may have been off since. */
 private const val FRESH_MS = 120_000L
@@ -76,6 +82,16 @@ fun NowScreen(live: LiveState, setup: List<SetupItem>, onStart: () -> Unit) {
         MainButton("Count from ${last.level}%", onClick = onStart)
 
         if (setup.isNotEmpty()) SetupCard(setup)
+
+        if (session != null) Card {
+            Text("Session time", style = Type.strong, color = p.ink)
+            val total = onMs + session.offMs
+            SplitBar(if (total > 0) onMs.toFloat() / total else 0f, p.sun, p.night, Modifier.padding(top = 14.dp))
+            TimeRow("Screen on", onMs, total, p.sun, Modifier.padding(top = 14.dp))
+            TimeRow("Screen off", session.offMs, total, p.night, Modifier.padding(top = 10.dp))
+            Fact("Total", duration(total), Modifier.padding(top = 10.dp))
+            Text("Time on the charger is not included.", Modifier.padding(top = 10.dp), style = Type.small, color = p.soft)
+        }
 
         val onRate = Estimates.onRate(engine)
         val offRate = Estimates.offRate(engine)
@@ -119,11 +135,10 @@ fun NowScreen(live: LiveState, setup: List<SetupItem>, onStart: () -> Unit) {
                 value = withContext(Dispatchers.IO) { Db.get(context).levels(session.start) }
             }
             if (points.size >= 3) Card {
-                Text("This session", style = Type.strong, color = p.ink)
+                Text("Battery level", style = Type.strong, color = p.ink)
                 LevelChart(points, Modifier.padding(top = 16.dp))
                 Fact("Screen on used", percent(session.onDrop), Modifier.padding(top = 14.dp))
                 Fact("Screen off used", percent(session.offDrop), Modifier.padding(top = 10.dp))
-                Fact("Time with screen off", duration(session.offMs), Modifier.padding(top = 10.dp))
                 if (session.gapDrop > 0) {
                     Fact("Used while tracking was stopped", percent(session.gapDrop), Modifier.padding(top = 10.dp))
                 }
@@ -172,6 +187,17 @@ private fun Hero(live: LiveState, onMs: Long, ink: Color, soft: Color) {
                 Rolling("${last.level}%", Type.figure, ink)
             }
         }
+    }
+}
+
+@Composable
+private fun TimeRow(label: String, ms: Long, total: Long, color: Color, modifier: Modifier) {
+    val p = LocalPalette.current
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+        Text(label, Modifier.weight(1f).padding(start = 10.dp), style = Type.body, color = p.soft)
+        if (total > 0) Text("${(ms * 100.0 / total).roundToInt()}%", style = Type.body, color = p.soft)
+        Text(duration(ms), Modifier.padding(start = 14.dp), style = Type.strong, color = p.ink)
     }
 }
 

@@ -104,7 +104,7 @@ class EngineTest {
             if (fine) s = Engine.step(s, r(l.toLong(), l - 1, plug = true, uah = mah * 10L * l - mah * 5L)).state
             s = Engine.step(s, r(l.toLong(), l, plug = true, uah = mah * 10L * l)).state
         }
-        return Engine.step(s, r(90, 80, uah = mah * 800L)).capacity
+        return Engine.step(s, r(90, 80, uah = mah * 800L)).capacity.firstOrNull()
     }
 
     @Test fun measuresCapacity() {
@@ -125,7 +125,7 @@ class EngineTest {
             r(0, 60, plug = true, uah = 3_000_000), r(1, 60, plug = true, uah = 3_010_000),
             r(40, 100, plug = true, uah = 5_050_000), r(60, 100, plug = true, full = true, uah = 5_197_000),
         )
-        val sample = Engine.step(c, r(90, 99, uah = 5_100_000)).capacity!!
+        val sample = Engine.step(c, r(90, 99, uah = 5_100_000)).capacity.single()
         assertEquals(5197.0, sample.mah, 0.1)
         assertEquals(CapacitySample.FULL, sample.weight)
     }
@@ -133,8 +133,8 @@ class EngineTest {
     @Test fun chargeSleptThroughStillMeasures() {
         // Nothing seen between unplugged at 20% and unplugged at 80%.
         val s = run(r(0, 20, uah = 1_010_000), r(1, 20, uah = 1_000_000))
-        assertEquals(5000.0, Engine.step(s, r(200, 80, uah = 4_000_000)).capacity!!.mah, 1.0)
-        assertNull("too short", Engine.step(s, r(200, 30, uah = 1_500_000)).capacity)
+        assertEquals(5000.0, Engine.step(s, r(200, 80, uah = 4_000_000)).capacity.single().mah, 1.0)
+        assertTrue("too short", Engine.step(s, r(200, 30, uah = 1_500_000)).capacity.isEmpty())
     }
 
     @Test fun repairsMiscountedSession() {
@@ -151,6 +151,27 @@ class EngineTest {
         assertEquals(5200.0, Estimates.capacity(c)!!, 0.1)
         val s = run(r(0, 22, uah = 1_146_000), r(1, 22, uah = 1_144_000))
         assertEquals(5200.0, Estimates.roughCapacity(s)!!, 1.0)
+    }
+
+    @Test fun fullChargeGivesTwoIndependentResults() {
+        var s = run(r(0, 10, plug = true, uah = 520_000), r(1, 10, plug = true, uah = 530_000))
+        for (l in 11..99) s = Engine.step(s, r(l.toLong(), l, plug = true, uah = 52_000L * l)).state
+        s = Engine.step(s, r(120, 100, plug = true, full = true, uah = 5_200_000)).state
+        val c = Engine.step(s, r(130, 100, uah = 5_195_000)).capacity
+        assertEquals(2, c.size)
+        assertEquals(5200.0, c[0].mah, 0.1)
+        assertEquals(5200.0, c[1].mah, 1.0)
+        assertEquals(5200.0, Estimates.countedCapacity(c)!!, 1.0)
+        assertEquals(0.04, Estimates.capacityError(c), 1e-9)
+    }
+
+    @Test fun wearModel() {
+        assertEquals(1.0, Wear.heatFactor(30f), 1e-9)
+        assertEquals(2.0, Wear.heatFactor(40f), 1e-9)
+        assertEquals(9.0 / 515, Wear.lossPerCycle(91.0, 515), 1e-9)
+        assertEquals(0.02, Wear.lossPerCycle(91.0, 5), 1e-9)
+        // Half a cycle a day at 0.02 points per cycle.
+        assertEquals(3.65, Wear.lossPerYear(500.0, 10.0, 0.02), 1e-9)
     }
 
     @Test fun estimates() {

@@ -10,6 +10,25 @@ object StateCodec {
 
     fun needsRepair(text: String) = JSONObject(text).optInt("v", 1) < 2
 
+    fun encodeCharge(c: ChargeLog): String = JSONObject().apply {
+        put("start", c.start); put("startLevel", c.startLevel); put("type", c.type)
+        put("end", c.end); put("endLevel", c.endLevel); put("maxTempC", c.maxTempC.toDouble())
+        put("hotMs", c.hotMs); put("peakW", c.peakW); c.nowW?.let { put("nowW", it) }
+        put("wh", c.wh); put("chargeMs", c.chargeMs); put("markWall", c.markWall)
+        c.markUah?.let { put("markUah", it) }; c.fullAt?.let { put("fullAt", it) }
+        put("alarmed", c.alarmed); put("reminded", c.reminded)
+    }.toString()
+
+    fun decodeCharge(text: String): ChargeLog = JSONObject(text).run {
+        ChargeLog(
+            getLong("start"), getInt("startLevel"), getInt("type"), getLong("end"), getInt("endLevel"),
+            getDouble("maxTempC").toFloat(), getLong("hotMs"), getDouble("peakW"),
+            if (has("nowW")) getDouble("nowW") else null, getDouble("wh"), getLong("chargeMs"), getLong("markWall"),
+            if (has("markUah")) getLong("markUah") else null, if (has("fullAt")) getLong("fullAt") else null,
+            getBoolean("alarmed"), getBoolean("reminded"),
+        )
+    }
+
     fun encode(s: EngineState): String = JSONObject().apply {
         s.last?.let { r ->
             put("last", JSONObject().apply {

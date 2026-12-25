@@ -192,6 +192,23 @@ fun Bar(fraction: Float, color: Color, modifier: Modifier = Modifier) {
     }
 }
 
+/** Two parts of one whole, growing from the left. */
+@Composable
+fun SplitBar(first: Float, a: Color, b: Color, modifier: Modifier = Modifier) {
+    val grow = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { grow.animateTo(1f, tween(900, easing = FastOutSlowInEasing)) }
+    val split by animateFloatAsState(first.coerceIn(0f, 1f), spring(stiffness = 120f), label = "split")
+    Canvas(modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp))) {
+        val shown = size.width * grow.value
+        val gap = if (split in 0.01f..0.99f) 1.5.dp.toPx() else 0f
+        val edge = size.width * split
+        clipRect(right = shown) {
+            drawRect(a, size = Size((edge - gap).coerceAtLeast(0f), size.height))
+            drawRect(b, topLeft = Offset(edge + gap, 0f), size = Size((size.width - edge - gap).coerceAtLeast(0f), size.height))
+        }
+    }
+}
+
 /** Battery level over the session, drawn from left to right. */
 @Composable
 fun LevelChart(points: List<LevelPoint>, modifier: Modifier = Modifier) {

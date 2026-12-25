@@ -54,8 +54,31 @@ object Estimates {
     fun capacity(all: List<CapacitySample>): Double? {
         val samples = all.filter { it.weight == CapacitySample.FULL }.ifEmpty { all }
         if (samples.isEmpty()) return null
-        val median = samples.map { it.mah }.sorted()[samples.size / 2]
-        val good = samples.filter { abs(it.mah - median) <= median * 0.15 }
+        val good = nearMedian(samples)
         return good.sumOf { it.mah * it.weight } / good.sumOf { it.weight }
+    }
+
+    /** The same battery measured by counting charge on the way up, as a check on the reading at full. */
+    fun countedCapacity(all: List<CapacitySample>): Double? {
+        val long = all.filter { it.weight in 50 until CapacitySample.FULL }
+        return if (long.isEmpty()) null else capacity(long)
+    }
+
+    /**
+     * Likely error as a fraction. It cannot go below 3%, because the phone's own battery chip is the only
+     * source and is itself about that far off.
+     */
+    fun capacityError(all: List<CapacitySample>): Double {
+        val full = all.filter { it.weight == CapacitySample.FULL }
+        if (all.isEmpty()) return 0.08
+        if (full.isEmpty()) return 0.06
+        val good = nearMedian(full).map { it.mah }
+        val spread = (good.max() - good.min()) / 2 / good.average()
+        return maxOf(if (full.size >= 3) 0.03 else 0.04, spread)
+    }
+
+    private fun nearMedian(samples: List<CapacitySample>): List<CapacitySample> {
+        val median = samples.map { it.mah }.sorted()[samples.size / 2]
+        return samples.filter { abs(it.mah - median) <= median * 0.15 }
     }
 }
