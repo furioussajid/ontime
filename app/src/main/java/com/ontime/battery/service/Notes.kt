@@ -6,17 +6,18 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.ontime.battery.MainActivity
 import com.ontime.battery.R
 import com.ontime.battery.core.EngineState
+import com.ontime.battery.ui.duration
 import kotlin.math.roundToInt
 
 class Notes(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private var heatAt = -HOUR
     private var drainAt = -HOUR
+    private var shown: List<Any?>? = null
 
     init {
         manager.createNotificationChannel(
@@ -54,17 +55,19 @@ class Notes(private val context: Context) {
         if (last.plugged) {
             b.setContentTitle("Paused while charging").setShowWhen(false)
         } else {
-            // The system draws the ticking clock, so the app never wakes up to update it.
-            val onNow = session.onMs + (SystemClock.elapsedRealtime() - last.elapsed).coerceAtLeast(0)
-            b.setContentTitle("Screen-on time")
-                .setUsesChronometer(true)
-                .setShowWhen(true)
-                .setWhen(System.currentTimeMillis() - onNow)
+            // Not a ticking clock: the system would keep it running while the screen is off.
+            b.setContentTitle("Screen on: ${duration(session.onMs)}").setShowWhen(false)
         }
         return b.build()
     }
 
-    fun showOngoing(s: EngineState) = manager.notify(ID_ONGOING, ongoing(s))
+    /** Posts only when the visible text would change. */
+    fun showOngoing(s: EngineState) {
+        val key = listOf(s.session?.start, s.session?.onMs?.div(60_000), s.last?.level, s.last?.plugged)
+        if (key == shown) return
+        shown = key
+        manager.notify(ID_ONGOING, ongoing(s))
+    }
 
     fun checkHeat(tempC: Float, plugged: Boolean, now: Long) {
         val limit = if (plugged) 42f else 45f

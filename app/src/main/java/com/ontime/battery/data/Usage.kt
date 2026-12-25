@@ -59,6 +59,18 @@ class Usage(private val context: Context) {
         return out
     }
 
+    /** Whether the screen was on at a past moment, judged by the last change before it. */
+    fun wasScreenOn(wall: Long): Boolean {
+        var on = false
+        each(wall - 6 * 3_600_000, wall) { type, _, _ ->
+            when (type) {
+                UsageEvents.Event.SCREEN_INTERACTIVE -> on = true
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE, UsageEvents.Event.DEVICE_SHUTDOWN -> on = false
+            }
+        }
+        return on
+    }
+
     /** Screen-on time between two moments, or null without usage access. */
     fun screenOnMs(from: Long, to: Long, onAtStart: Boolean): Long? {
         if (!allowed()) return null

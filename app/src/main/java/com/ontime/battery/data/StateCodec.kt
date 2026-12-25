@@ -5,6 +5,11 @@ import org.json.JSONObject
 
 /** Saves the running state so tracking survives an app kill or reboot. */
 object StateCodec {
+    /** Version 1 counted screen-off time as screen-on when Android delayed the app's events. */
+    private const val VERSION = 2
+
+    fun needsRepair(text: String) = JSONObject(text).optInt("v", 1) < 2
+
     fun encode(s: EngineState): String = JSONObject().apply {
         s.last?.let { r ->
             put("last", JSONObject().apply {
@@ -22,9 +27,12 @@ object StateCodec {
         }
         s.charge?.let { c ->
             put("charge", JSONObject().apply {
-                put("sl", c.startLevel); put("su", c.startUah); put("el", c.endLevel); put("eu", c.endUah)
+                put("sl", c.startLevel); put("su", c.startUah); put("el", c.endLevel); put("eu", c.endUah); put("edge", c.edge)
             })
         }
+        put("v", VERSION)
+        s.fullUah?.let { put("fullUah", it) }
+        put("fullSure", s.fullSure)
         put("armed", s.armed)
         put("pendOnMs", s.pendOnMs); put("pendOffMs", s.pendOffMs)
         put("pendOnUah", s.pendOnUah); put("pendOffUah", s.pendOffUah)
@@ -59,8 +67,10 @@ object StateCodec {
             lifeOnDrop = o.getDouble("lifeOnDrop"), lifeOffDrop = o.getDouble("lifeOffDrop"),
             chargedPct = o.getDouble("chargedPct"),
             charge = o.optJSONObject("charge")?.let {
-                ChargeRun(it.getInt("sl"), it.getLong("su"), it.getInt("el"), it.getLong("eu"))
+                ChargeRun(it.getInt("sl"), it.getLong("su"), it.getInt("el"), it.getLong("eu"), it.optBoolean("edge"))
             },
+            fullUah = if (o.has("fullUah")) o.getLong("fullUah") else null,
+            fullSure = o.optBoolean("fullSure"),
         )
     }
 }

@@ -39,6 +39,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+/** An older reading says nothing about now: the screen may have been off since. */
+private const val FRESH_MS = 120_000L
+
 @Composable
 fun NowScreen(live: LiveState, setup: List<SetupItem>, onStart: () -> Unit) {
     val p = LocalPalette.current
@@ -62,7 +65,7 @@ fun NowScreen(live: LiveState, setup: List<SetupItem>, onStart: () -> Unit) {
             }
         }
         val onMs = (session?.onMs ?: 0) +
-            if (session != null && !last.plugged && last.screenOn) (now - last.elapsed).coerceAtLeast(0) else 0
+            if (session != null && !last.plugged && last.screenOn) (now - last.elapsed).takeIf { it in 0..FRESH_MS } ?: 0 else 0
 
         val spoken = if (session == null) "Battery ${last.level} percent. Not counting yet."
         else "Screen-on time ${duration(onMs)}. Battery ${last.level} percent."
@@ -105,7 +108,7 @@ fun NowScreen(live: LiveState, setup: List<SetupItem>, onStart: () -> Unit) {
         if (onRate != null) Card {
             Text("How far it will go", style = Type.strong, color = p.ink)
             Fact("Screen time left from ${last.level}%", duration(Estimates.msLeft(last.level, onRate)!!), Modifier.padding(top = 12.dp))
-            Fact("Screen time from a full charge", duration(Estimates.msLeft(100, onRate)!!), Modifier.padding(top = 10.dp))
+            Fact("Screen time from 100%", duration(Estimates.msLeft(100, onRate)!!), Modifier.padding(top = 10.dp))
             offRate?.let {
                 Fact("If left idle", duration(Estimates.msLeft(last.level, it)!!), Modifier.padding(top = 10.dp))
             }

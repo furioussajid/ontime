@@ -33,10 +33,12 @@ OnTime is an Android app that shows how much **screen-on time** you get from you
 | Notifications | Shows the running time and alerts |
 | Autostart (vivo, Xiaomi, Oppo and similar) | Lets counting resume after a restart |
 
+**vivo and iQOO phones** freeze background apps by default. Open OnTime's app info, then **Battery life > Background power consumption management**, and choose **High background power usage**. Without this, OnTime catches up on screen time when you open it, but it can miss a full charge.
+
 ## Accuracy
 
 - **App drain is an estimate.** Each drop is shared between the apps that were on screen, by time. Android does not let apps read what other apps use in the background.
-- **Health needs charging data.** The first figure appears after a charge of at least 20%, and it settles after several charges. Some phones do not report the data it needs.
+- **Health is most accurate after a full charge.** Before that, OnTime shows a rough estimate from the current level. Some phones do not report the data it needs.
 - **OnTime's own cycle count** starts when you install it. The phone's own count is also shown on Android 14 or later, if the phone reports it.
 
 ## Privacy
@@ -55,7 +57,7 @@ The APK is written to `app/build/outputs/apk/release/`. It is signed with your l
 
 ## How it works
 
-A foreground service listens for screen, battery and charger events. It uses no timers or wake locks.
+A foreground service listens for screen, battery and charger events, and checks once a minute while the phone is already awake. It uses no wake locks. Screen time comes from Android's own screen log, so late or missing events do not affect it.
 
 | Folder | Contents |
 |---|---|

@@ -33,15 +33,22 @@ data class Reading(
     val uah: Long?,
 )
 
-/** A charge in progress, measured between two level changes. */
+/** A charge in progress. The counter is absolute, so missed readings in between do not matter. */
 data class ChargeRun(
     val startLevel: Int,
     val startUah: Long,
     val endLevel: Int = startLevel,
     val endUah: Long = startUah,
+    /** The start was read just as the level changed, which is more exact than mid-level. */
+    val edge: Boolean = false,
 )
 
-data class CapacitySample(val wall: Long, val mah: Double, val weight: Int)
+data class CapacitySample(val wall: Long, val mah: Double, val weight: Int) {
+    companion object {
+        /** Read directly at a confirmed full charge. */
+        const val FULL = 100
+    }
+}
 
 data class EngineState(
     val last: Reading? = null,
@@ -62,6 +69,9 @@ data class EngineState(
     val lifeOffDrop: Double = 0.0,
     val chargedPct: Double = 0.0,
     val charge: ChargeRun? = null,
+    /** Highest counter reading while at 100%, and whether the phone confirmed it was full. */
+    val fullUah: Long? = null,
+    val fullSure: Boolean = false,
 )
 
 data class Step(
@@ -72,11 +82,8 @@ data class Step(
     val capacity: CapacitySample? = null,
 )
 
-/** How tracking resumed after the service was not running. */
-data class Gap(
-    /** Screen-on time during the gap, or null when usage access is missing. */
-    val onMs: Long?,
-)
+/** Screen-on time since the previous reading, taken from Android's log. Null when it cannot be known. */
+data class Span(val onMs: Long?)
 
 object Engine {
     /** Typical screen-on drain relative to screen-off, used when charge data is too coarse. */
@@ -85,13 +92,13 @@ object Engine {
     private const val FULL_ENOUGH = 95
     private const val LIFE_LIMIT_MS = 40L * 3_600_000
 
-    fun step(s: EngineState, r: Reading, gap: Gap? = null): Step {
+    fun step(s: EngineState, r: Reading, span: Span? = null): Step {
         val last = s.last ?: return Step(s.copy(last = r, armed = r.isFull()))
         var state = s
         var onAdd = 0L
         var onDropAdd = 0.0
 
-        if (gap == null && last.level == r.level && last.uah != null && r.uah != null && last.uah != r.uah) {
+        if (last.level == r.level && last.uah != null && r.uah != null && last.uah != r.uah) {
             state = state.copy(fineCounter = true)
         }
 
@@ -99,22 +106,21 @@ object Engine {
             val sameBoot = last.boot == r.boot
             val dt = if (sameBoot) (r.elapsed - last.elapsed).coerceAtLeast(0)
             else (r.wall - last.wall).coerceAtLeast(0)
-            val unknown = gap != null && gap.onMs == null
+            val unknown = span != null && span.onMs == null
             onAdd = when {
-                gap != null -> (gap.onMs ?: 0).coerceIn(0, dt)
+                span != null -> (span.onMs ?: 0).coerceIn(0, dt)
                 last.screenOn -> dt
                 else -> 0
             }
             // Time spent powered off is not standby time.
             val offAdd = if (unknown || !sameBoot) 0 else dt - onAdd
-            val spent = if (last.uah != null && r.uah != null && gap == null) {
-                (last.uah - r.uah).coerceAtLeast(0)
-            } else 0
+            val spent = if (last.uah != null && r.uah != null) (last.uah - r.uah).coerceAtLeast(0) else 0
+            val spentOn = (spent * timeShare(onAdd, offAdd)).toLong()
             state = state.copy(
                 pendOnMs = state.pendOnMs + onAdd,
                 pendOffMs = state.pendOffMs + offAdd,
-                pendOnUah = state.pendOnUah + if (last.screenOn) spent else 0,
-                pendOffUah = state.pendOffUah + if (last.screenOn) 0 else spent,
+                pendOnUah = state.pendOnUah + spentOn,
+                pendOffUah = state.pendOffUah + spent - spentOn,
             )
 
             val drop = (last.level - r.level).coerceAtLeast(0).toDouble()
@@ -123,7 +129,7 @@ object Engine {
             if (drop > 0) {
                 if (unknown) gapDropAdd = drop
                 else {
-                    onDropAdd = drop * onShare(state, useCharge = gap == null)
+                    onDropAdd = drop * onShare(state)
                     offDropAdd = drop - onDropAdd
                 }
                 state = state.clearPending()
@@ -146,20 +152,11 @@ object Engine {
         val rise = r.level - last.level
         if (rise > 0) state = state.copy(chargedPct = state.chargedPct + rise)
 
-        // Capacity: charge gained between two level changes while plugged in.
+        state = followCharge(state, last, r)
         var capacity: CapacitySample? = null
-        if (gap != null || !last.plugged) {
-            state = state.copy(charge = null)
-        } else if (r.plugged && rise > 0 && r.level < 100 && r.uah != null) {
-            val run = state.charge
-            state = state.copy(
-                charge = run?.copy(endLevel = r.level, endUah = r.uah) ?: ChargeRun(r.level, r.uah),
-            )
-        }
         if (!r.plugged) {
-            val run = state.charge
-            if (run != null && state.fineCounter) capacity = measure(run, r.wall)
-            state = state.copy(charge = null)
+            capacity = measure(state, r.wall)
+            state = state.copy(charge = null, fullUah = null, fullSure = false)
         }
 
         // Session start.
@@ -189,8 +186,8 @@ object Engine {
         return Step(state.copy(last = r), finished, onAdd, onDropAdd, capacity)
     }
 
-    fun startManual(s: EngineState, r: Reading): Step {
-        val stepped = step(s, r)
+    fun startManual(s: EngineState, r: Reading, span: Span? = null): Step {
+        val stepped = step(s, r, span)
         // The step itself may already have closed a session (unplugged at 100%).
         val old = stepped.finished ?: stepped.state.session?.takeIf { it.worthKeeping }
         return stepped.copy(
@@ -203,19 +200,61 @@ object Engine {
 
     private fun Reading.isFull() = plugged && (full || level >= 100)
 
-    private fun onShare(s: EngineState, useCharge: Boolean): Double {
+    private fun onShare(s: EngineState): Double {
         val uah = s.pendOnUah + s.pendOffUah
-        if (useCharge && s.fineCounter && uah > 0) return s.pendOnUah.toDouble() / uah
-        val on = s.pendOnMs * ON_WEIGHT
-        val total = on + s.pendOffMs
+        if (s.fineCounter && uah > 0) return s.pendOnUah.toDouble() / uah
+        return timeShare(s.pendOnMs, s.pendOffMs)
+    }
+
+    private fun timeShare(onMs: Long, offMs: Long): Double {
+        val on = onMs * ON_WEIGHT
+        val total = on + offMs
         return if (total > 0) on / total else 0.0
     }
 
-    private fun measure(run: ChargeRun, wall: Long): CapacitySample? {
+    /** Corrects a session whose screen-on time was miscounted, keeping its total time and drain. */
+    fun repair(s: EngineState, onMs: Long): EngineState {
+        val x = s.session ?: return s
+        val on = onMs.coerceIn(0, x.onMs + x.offMs)
+        val off = x.onMs + x.offMs - on
+        val onDrop = (x.onDrop + x.offDrop) * timeShare(on, off)
+        val offDrop = x.onDrop + x.offDrop - onDrop
+        return s.copy(
+            session = x.copy(onMs = on, offMs = off, onDrop = onDrop, offDrop = offDrop),
+            lifeOnMs = on, lifeOffMs = off, lifeOnDrop = onDrop, lifeOffDrop = offDrop,
+        )
+    }
+
+    /** Works from any two readings, so a charge still counts if the app slept through most of it. */
+    private fun followCharge(s: EngineState, last: Reading, r: Reading): EngineState {
+        val uah = r.uah ?: return s
+        val rising = r.level > last.level
+        if (!r.plugged && !rising) return s
+        if (r.level >= 100) {
+            return s.copy(fullUah = maxOf(s.fullUah ?: 0, uah), fullSure = s.fullSure || (r.plugged && r.full))
+        }
+        val run = s.charge
+        val next = when {
+            run == null || r.level < run.endLevel ->
+                if (rising && last.uah != null) ChargeRun(last.level, last.uah, r.level, uah) else ChargeRun(r.level, uah)
+            r.level == run.endLevel -> run
+            !run.edge && run.startLevel == run.endLevel && r.level == run.endLevel + 1 ->
+                ChargeRun(r.level, uah, edge = true)
+            else -> run.copy(endLevel = r.level, endUah = uah)
+        }
+        return s.copy(charge = next)
+    }
+
+    private fun measure(s: EngineState, wall: Long): CapacitySample? {
+        // A counter that only moves with the level is calculated from it, and proves nothing.
+        if (!s.fineCounter) return null
+        fun sample(mah: Double, weight: Int) =
+            if (mah in 500.0..30_000.0) CapacitySample(wall, mah, weight) else null
+        s.fullUah?.let { return sample(it / 1000.0, if (s.fullSure) CapacitySample.FULL else 60) }
+        val run = s.charge ?: return null
         val span = run.endLevel - run.startLevel
         if (span < MIN_CHARGE_SPAN) return null
-        val mah = (run.endUah - run.startUah) / 1000.0 / span * 100
-        return if (mah in 500.0..30_000.0) CapacitySample(wall, mah, span) else null
+        return sample((run.endUah - run.startUah) / 1000.0 / span * 100, span.coerceAtMost(99))
     }
 
     private fun EngineState.clearPending() =

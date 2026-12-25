@@ -11,6 +11,15 @@ class Prefs(context: Context) {
     fun loadState(): EngineState = p.getString("state", null)
         ?.let { runCatching { StateCodec.decode(it) }.getOrNull() } ?: EngineState()
 
+    /** True when the saved state was written by version 1.0. */
+    fun needsRepair(): Boolean = p.getString("state", null)
+        ?.let { runCatching { StateCodec.needsRepair(it) }.getOrDefault(false) } ?: false
+
+    /** When the phone last froze the app in the background, or 0. */
+    var frozenAt: Long
+        get() = p.getLong("frozenAt", 0)
+        set(v) = p.edit { putLong("frozenAt", v) }
+
     fun saveState(s: EngineState) = p.edit { putString("state", StateCodec.encode(s)) }
 
     /** Capacity when new, as confirmed by the user. */

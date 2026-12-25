@@ -57,7 +57,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         check()
         TrackerService.send(this, TrackerService.REFRESH)
+        // If the app was frozen, the service notices just after it wakes.
+        window.decorView.postDelayed(::check, 2_000)
     }
+
+    private val vivo = Build.MANUFACTURER.lowercase() in setOf("vivo", "iqoo")
 
     private fun appUri() = Uri.fromParts("package", packageName, null)
 
@@ -86,6 +90,19 @@ class MainActivity : ComponentActivity() {
             ) add(
                 SetupItem("Notifications", "Live screen-on time and heat alerts", "Allow") {
                     askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                },
+            )
+            val frozen = prefs.frozenAt
+            if (System.currentTimeMillis() - frozen < 86_400_000) add(
+                SetupItem(
+                    "Your phone is pausing OnTime",
+                    if (vivo) "Open Battery life, then Background power consumption management, and choose High background power usage"
+                    else "In the battery settings for OnTime, allow unrestricted background use",
+                    "Open",
+                ) {
+                    // Comes back by itself if the phone does it again.
+                    prefs.frozenAt = 0
+                    open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appUri()))
                 },
             )
             // These makers have an extra autostart switch that apps cannot read, so ask once.

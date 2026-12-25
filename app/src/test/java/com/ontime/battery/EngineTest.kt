@@ -84,15 +84,15 @@ class EngineTest {
 
     @Test fun gapUsesUsageHistoryOrStaysUnknown() {
         val s0 = Engine.startManual(run(r(0, 80)), r(0, 80)).state
-        val known = Engine.step(s0, r(100, 70), Gap(40 * min)).state.session!!
+        val known = Engine.step(s0, r(100, 70), Span(40 * min)).state.session!!
         assertEquals(40 * min, known.onMs)
         assertEquals(60 * min, known.offMs)
-        val unknown = Engine.step(s0, r(100, 70), Gap(null)).state.session!!
+        val unknown = Engine.step(s0, r(100, 70), Span(null)).state.session!!
         assertEquals(0L, unknown.onMs)
         assertEquals(10.0, unknown.gapDrop, 1e-9)
         // After a reboot elapsed time restarts, and powered-off time is not standby.
         val reboot = Reading(min, 1_000_000 + 100 * min, 2, 70, false, false, true, null)
-        val rb = Engine.step(s0, reboot, Gap(40 * min)).state.session!!
+        val rb = Engine.step(s0, reboot, Span(40 * min)).state.session!!
         assertEquals(40 * min, rb.onMs)
         assertEquals(0L, rb.offMs)
     }
@@ -110,6 +110,47 @@ class EngineTest {
     @Test fun measuresCapacity() {
         assertEquals(4000.0, charge(4000, fine = true)!!.mah, 1.0)
         assertNull("counter derived from level is not a measurement", charge(5000, fine = false))
+    }
+
+    @Test fun lateEventsDoNotCountScreenOff() {
+        // The phone froze the app: 60 minutes pass between readings, and Android's log says 5 were on.
+        val s0 = Engine.startManual(run(r(0, 50)), r(0, 50)).state
+        val s = Engine.step(s0, r(60, 48), Span(5 * min)).state.session!!
+        assertEquals(5 * min, s.onMs)
+        assertEquals(55 * min, s.offMs)
+    }
+
+    @Test fun fullChargeReadsCapacityDirectly() {
+        val c = run(
+            r(0, 60, plug = true, uah = 3_000_000), r(1, 60, plug = true, uah = 3_010_000),
+            r(40, 100, plug = true, uah = 5_050_000), r(60, 100, plug = true, full = true, uah = 5_197_000),
+        )
+        val sample = Engine.step(c, r(90, 99, uah = 5_100_000)).capacity!!
+        assertEquals(5197.0, sample.mah, 0.1)
+        assertEquals(CapacitySample.FULL, sample.weight)
+    }
+
+    @Test fun chargeSleptThroughStillMeasures() {
+        // Nothing seen between unplugged at 20% and unplugged at 80%.
+        val s = run(r(0, 20, uah = 1_010_000), r(1, 20, uah = 1_000_000))
+        assertEquals(5000.0, Engine.step(s, r(200, 80, uah = 4_000_000)).capacity!!.mah, 1.0)
+        assertNull("too short", Engine.step(s, r(200, 30, uah = 1_500_000)).capacity)
+    }
+
+    @Test fun repairsMiscountedSession() {
+        val bad = Session(Trigger.FULL, 0, 100, onMs = 940 * min, offMs = 220 * min, onDrop = 73.0, offDrop = 5.0)
+        val x = Engine.repair(EngineState(session = bad), 380 * min).session!!
+        assertEquals(380 * min, x.onMs)
+        assertEquals(780 * min, x.offMs)
+        assertEquals(78.0, x.used, 1e-9)
+        assertTrue(x.onDrop < 73.0)
+    }
+
+    @Test fun fullChargesOutweighPartialOnes() {
+        val c = listOf(CapacitySample(0, 5200.0, CapacitySample.FULL), CapacitySample(1, 4900.0, 60), CapacitySample(2, 4900.0, 60))
+        assertEquals(5200.0, Estimates.capacity(c)!!, 0.1)
+        val s = run(r(0, 22, uah = 1_146_000), r(1, 22, uah = 1_144_000))
+        assertEquals(5200.0, Estimates.roughCapacity(s)!!, 1.0)
     }
 
     @Test fun estimates() {
@@ -134,8 +175,11 @@ class EngineTest {
     }
 
     @Test fun stateSurvivesSaving() {
-        val s = run(r(0, 100, plug = true, uah = 5_000_000), r(1, 100), r(30, 91, uah = 4_500_000))
+        val s = run(r(0, 100, plug = true, uah = 5_000_000), r(1, 100), r(30, 91, uah = 4_500_000), r(40, 91, plug = true, uah = 4_500_000),
+            r(50, 92, plug = true, uah = 4_550_000), r(60, 100, plug = true, full = true, uah = 5_000_000))
         assertEquals(s, StateCodec.decode(StateCodec.encode(s)))
+        assertFalse(StateCodec.needsRepair(StateCodec.encode(s)))
+        assertTrue(StateCodec.needsRepair("{}"))
         assertEquals(EngineState(), StateCodec.decode(StateCodec.encode(EngineState())))
     }
 }

@@ -167,7 +167,9 @@ fun HealthScreen(live: LiveState) {
         }
     }
     val d = data ?: return
-    val capacity = Estimates.capacity(d.caps)
+    val measured = Estimates.capacity(d.caps)
+    val capacity = measured ?: Estimates.roughCapacity(live.engine)
+    val original = if (design > 0) design else d.suggested ?: 0
 
     Page {
         Text("Battery health", style = Type.title, color = p.ink)
@@ -175,7 +177,7 @@ fun HealthScreen(live: LiveState) {
             if (capacity == null) {
                 Text("Not measured yet", style = Type.figure, color = p.ink)
                 Text(
-                    "Charge by at least 20% in one go, for example from 40% to 70%. Several charges give a steadier result.",
+                    "A first estimate appears once the battery is above 20%. Charge to 100% for an accurate result.",
                     Modifier.padding(top = 6.dp), style = Type.body, color = p.soft,
                 )
                 if (live.engine.last?.uah == null) {
@@ -185,7 +187,7 @@ fun HealthScreen(live: LiveState) {
                     )
                 }
             } else {
-                val pct = if (design > 0) (capacity / design * 100).roundToInt() else null
+                val pct = if (original > 0) (capacity / original * 100).roundToInt() else null
                 Text(
                     if (pct == null) "${capacity.roundToInt()} mAh" else "${pct.coerceAtMost(100)}%",
                     style = Type.hero, color = p.ink,
@@ -203,15 +205,22 @@ fun HealthScreen(live: LiveState) {
                         style = Type.body, color = p.ink,
                     )
                 }
-                val n = d.caps.size
+                val n = d.caps.count { it.weight == CapacitySample.FULL }
                 Text(
-                    "Holds about ${capacity.roundToInt()} mAh, from $n ${if (n == 1) "charge" else "charges"}." +
-                        if (n < 3) " Still a rough figure." else "",
+                    "Holds about ${capacity.roundToInt()} mAh. " + when {
+                        measured == null -> "This is a rough estimate from the current level. Charge to 100% for an accurate result."
+                        n == 0 -> "Measured from partial charges. A charge to 100% is more accurate."
+                        else -> "Measured at $n full ${if (n == 1) "charge" else "charges"}."
+                    },
                     Modifier.padding(top = 4.dp), style = Type.body, color = p.soft,
                 )
             }
             LinkButton(
-                if (design > 0) "Original capacity: $design mAh" else "Set original capacity",
+                when {
+                    design > 0 -> "Original capacity: $design mAh"
+                    original > 0 -> "Check original capacity: $original mAh"
+                    else -> "Set original capacity"
+                },
                 Modifier.padding(top = 8.dp).offset(x = (-12).dp),
             ) { editing = true }
         }

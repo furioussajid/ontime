@@ -85,6 +85,10 @@ class Db private constructor(context: Context) : SQLiteOpenHelper(context, "onti
         )
     }
 
+    fun scaleDrain(session: Long, factor: Double) = writableDatabase.execSQL(
+        "UPDATE apps SET dropPct=dropPct*? WHERE session=?", arrayOf<Any>(factor, session),
+    )
+
     fun apps(sinceSession: Long): List<AppDrain> = readableDatabase.rawQuery(
         "SELECT pkg, SUM(ms), SUM(dropPct) FROM apps WHERE session>=$sinceSession GROUP BY pkg HAVING SUM(ms)>=60000",
         null,

@@ -43,8 +43,16 @@ object Estimates {
         return if (a >= 15_000) a / 1000 else a
     }
 
-    /** Weighted average of recent measurements, ignoring any far from the median. */
-    fun capacity(samples: List<CapacitySample>): Double? {
+    /** A first guess from the charge held right now. Low levels are too coarse to use. */
+    fun roughCapacity(s: EngineState): Double? {
+        val r = s.last ?: return null
+        if (!s.fineCounter || r.uah == null || r.level !in 20..99) return null
+        return r.uah / 10.0 / r.level
+    }
+
+    /** Weighted average of recent measurements, ignoring any far from the median. Full charges win. */
+    fun capacity(all: List<CapacitySample>): Double? {
+        val samples = all.filter { it.weight == CapacitySample.FULL }.ifEmpty { all }
         if (samples.isEmpty()) return null
         val median = samples.map { it.mah }.sorted()[samples.size / 2]
         val good = samples.filter { abs(it.mah - median) <= median * 0.15 }
